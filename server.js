@@ -79,6 +79,8 @@ const DEFAULT_SETTINGS = {
   passScore: 0,
   questionCount: 10,
   timeLimitMinutes: 10,
+  // seconds per question; when set, an unanswered question skips itself and the total time is count × this
+  questionTimeSeconds: 0,
   cooldownMinutes: 60,
   maxAttempts: 0,
   shuffleQuestions: true,
@@ -427,6 +429,7 @@ function examPayload(active) {
     examId: active.examId,
     startedAt: active.startedAt,
     deadline: active.deadline,
+    questionTimeSec: active.questionTimeSec || 0,
     serverNow: now(),
     questions: active.items.map((i) => ({ qid: i.qid, question: i.question, options: i.options })),
   };
@@ -537,13 +540,15 @@ app.get('/api/me', (req, res) => {
   const { settings, rules, questions } = loadConfig();
   const questionCount = settings.questionCount > 0 ? Math.min(settings.questionCount, questions.length) : questions.length;
   const admin = currentAdmin(req);
+  const questionTimeSeconds = Math.max(0, Number(settings.questionTimeSeconds) || 0);
   res.json({
     exam: {
       title: settings.title,
       passPercent: settings.passPercent,
       passScore: requiredScore(settings, questionCount),
       questionCount,
-      timeLimitMinutes: settings.timeLimitMinutes,
+      questionTimeSeconds,
+      timeLimitMinutes: questionTimeSeconds ? Math.ceil((questionCount * questionTimeSeconds) / 60) : settings.timeLimitMinutes,
       cooldownMinutes: settings.cooldownMinutes,
       rules,
     },
@@ -568,10 +573,15 @@ app.post('/api/exam/start', requireAdmin, requireCitizen, (req, res) => {
   if (settings.questionCount > 0) picked = picked.slice(0, settings.questionCount);
 
   const t = now();
+  const qSec = Math.max(0, Number(settings.questionTimeSeconds) || 0);
+  // per-question mode: the whole exam can't run longer than every question's time added up (+ a few seconds of lag)
+  const deadline = qSec > 0 ? t + picked.length * qSec * 1000 + 5000
+    : settings.timeLimitMinutes > 0 ? t + settings.timeLimitMinutes * 60_000 : null;
   const active = {
     examId: randomId(),
     startedAt: t,
-    deadline: settings.timeLimitMinutes > 0 ? t + settings.timeLimitMinutes * 60_000 : null,
+    deadline,
+    questionTimeSec: qSec,
     conductedBy: { name: req.admin.name, discordId: req.admin.discordId },
     // Snapshot the questions so editing questions.json mid-exam can't break grading
     items: picked.map((q) => {
